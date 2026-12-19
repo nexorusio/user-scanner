@@ -7,7 +7,6 @@ import inspect
 import json
 import os
 import random
-import re
 import threading
 import functools
 import asyncio
@@ -16,22 +15,25 @@ from typing import Any, Callable
 
 import httpx
 
-# Pragmatic RFC 5322 / email-validator-style syntax check: an unquoted
-# dot-atom local part, a dotted host name, and an alphabetic TLD. It does not
-# accept quoted local parts, IP-address literals, or internationalized (IDN)
-# domains — none of which the scanners target.
-_EMAIL_LOCAL = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
-_EMAIL_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-EMAIL_RE = re.compile(rf"{_EMAIL_LOCAL}@(?:{_EMAIL_LABEL}\.)+[A-Za-z]{{2,63}}")
+from user_scanner.core import limits
+from user_scanner.core.limits import (
+    EMAIL_RE as EMAIL_RE,
+    is_valid_email as is_valid_email,
+)
 
 LOUD_MODULES: Dict[str, List[str]] = {
     "user": [],
     "email": [
+        "ravelry",
         "leetcode",
         "netflix",
-        "sexvid",
         "made.porn",
         "flirtbate",
+        "flirtic",
+        "tutvused",
+        "meetnfly",
+        "date24",
+        "svenvaher",
         "babestation",
         "flipkart",
         "ama",
@@ -47,6 +49,10 @@ LOUD_MODULES: Dict[str, List[str]] = {
         "hanzii",
         "programminghub",
         "talkpal",
+        "memrise",
+        "duocards",
+        "speakly",
+        "linga",
         "dragongroot",
         "hoichoi",
         "fantasia",
@@ -56,7 +62,380 @@ LOUD_MODULES: Dict[str, List[str]] = {
         "cambly",
         "superlive",
         "medium",
+        "cv.ee",
+        "cv.lv",
+        "cvkeskus",
+        "cvonline.lt",
+        "cvmarket.lv",
+        "cvmarket.lt",
+        "jobs.cz",
+        "pulser",
+        "hercul",
+        "payhip",
+        "jetpunk",
+        "weawow",
+        "luarocks",
+        "talkme",
+        "locanto",
     ],
+}
+
+EMAIL_DOMAIN_SCOPES: Dict[str, tuple[str, ...]] = {
+    "global": (
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "hotmail.com",
+        "live.com",
+        "msn.com",
+        "yahoo.com",
+        "ymail.com",
+        "rocketmail.com",
+        "icloud.com",
+        "me.com",
+        "mac.com",
+        "proton.me",
+        "protonmail.com",
+        "pm.me",
+        "aol.com",
+        "mail.com",
+        "gmx.com",
+        "fastmail.com",
+        "zoho.com",
+        "zohomail.com",
+        "tuta.com",
+        "tutanota.com",
+        "tutamail.com",
+        "tuta.io",
+        "keemail.me",
+        "hey.com",
+        "hushmail.com",
+        "mailfence.com",
+        "startmail.com",
+        "mailbox.org",
+        "posteo.de",
+    ),
+    "usa": (
+        "comcast.net",
+        "verizon.net",
+        "att.net",
+        "sbcglobal.net",
+        "bellsouth.net",
+        "charter.net",
+        "spectrum.net",
+        "cox.net",
+        "earthlink.net",
+        "juno.com",
+        "netzero.net",
+        "usa.com",
+    ),
+    "canada": (
+        "shaw.ca",
+        "rogers.com",
+        "sympatico.ca",
+        "bell.net",
+        "videotron.ca",
+        "telus.net",
+        "cogeco.ca",
+    ),
+    "uk": (
+        "btinternet.com",
+        "btopenworld.com",
+        "talktalk.net",
+        "virginmedia.com",
+        "sky.com",
+        "blueyonder.co.uk",
+        "ntlworld.com",
+        "tiscali.co.uk",
+        "live.co.uk",
+        "hotmail.co.uk",
+        "yahoo.co.uk",
+    ),
+    "ireland": (
+        "eircom.net",
+        "eir.ie",
+        "hotmail.ie",
+        "yahoo.ie",
+    ),
+    "germany": (
+        "web.de",
+        "gmx.de",
+        "gmx.net",
+        "t-online.de",
+        "freenet.de",
+        "mail.de",
+        "arcor.de",
+        "online.de",
+    ),
+    "austria": (
+        "gmx.at",
+        "aon.at",
+        "chello.at",
+        "inode.at",
+        "utanet.at",
+    ),
+    "switzerland": (
+        "bluewin.ch",
+        "hispeed.ch",
+        "gmx.ch",
+        "sunrise.ch",
+        "swissonline.ch",
+    ),
+    "france": (
+        "orange.fr",
+        "wanadoo.fr",
+        "free.fr",
+        "sfr.fr",
+        "neuf.fr",
+        "laposte.net",
+        "bbox.fr",
+        "numericable.fr",
+        "club-internet.fr",
+    ),
+    "belgium": (
+        "skynet.be",
+        "proximus.be",
+        "telenet.be",
+        "scarlet.be",
+        "voo.be",
+    ),
+    "netherlands": (
+        "ziggo.nl",
+        "kpnmail.nl",
+        "planet.nl",
+        "xs4all.nl",
+        "hetnet.nl",
+        "chello.nl",
+        "upcmail.nl",
+        "live.nl",
+    ),
+    "italy": (
+        "libero.it",
+        "virgilio.it",
+        "alice.it",
+        "tin.it",
+        "tiscali.it",
+        "email.it",
+        "poste.it",
+        "fastwebnet.it",
+    ),
+    "spain": (
+        "telefonica.net",
+        "movistar.es",
+        "terra.es",
+        "orange.es",
+        "ono.com",
+        "hotmail.es",
+        "yahoo.es",
+    ),
+    "portugal": (
+        "sapo.pt",
+        "iol.pt",
+        "netcabo.pt",
+        "clix.pt",
+        "mail.telepac.pt",
+    ),
+    "poland": (
+        "wp.pl",
+        "onet.pl",
+        "op.pl",
+        "interia.pl",
+        "poczta.fm",
+        "o2.pl",
+        "tlen.pl",
+        "gazeta.pl",
+    ),
+    "czechia": (
+        "seznam.cz",
+        "email.cz",
+        "post.cz",
+        "centrum.cz",
+        "volny.cz",
+        "atlas.cz",
+    ),
+    "slovakia": (
+        "azet.sk",
+        "centrum.sk",
+        "post.sk",
+        "zoznam.sk",
+    ),
+    "hungary": (
+        "freemail.hu",
+        "citromail.hu",
+        "indamail.hu",
+        "vipmail.hu",
+    ),
+    "romania": (
+        "yahoo.ro",
+        "email.ro",
+        "home.ro",
+        "rdslink.ro",
+    ),
+    "greece": (
+        "otenet.gr",
+        "forthnet.gr",
+        "hol.gr",
+        "in.gr",
+    ),
+    "turkey": (
+        "mynet.com",
+        "superonline.com",
+        "ttmail.com",
+        "windowslive.com",
+    ),
+    "nordics": (
+        "telia.com",
+        "live.se",
+        "hotmail.se",
+        "spray.se",
+        "bredband.net",
+        "mail.dk",
+        "post.tele.dk",
+        "stofanet.dk",
+        "online.no",
+        "start.no",
+        "luukku.com",
+        "kolumbus.fi",
+        "suomi24.fi",
+    ),
+    "russia": (
+        "mail.ru",
+        "yandex.ru",
+        "ya.ru",
+        "rambler.ru",
+        "bk.ru",
+        "list.ru",
+        "inbox.ru",
+    ),
+    "estonia": (
+        "mail.ee",
+        "hot.ee",
+        "online.ee",
+    ),
+    "latvia": (
+        "inbox.lv",
+        "apollo.lv",
+        "tvnet.lv",
+    ),
+    "lithuania": (
+        "inbox.lt",
+        "mail.lt",
+        "takas.lt",
+        "one.lt",
+    ),
+    "ukraine": (
+        "ukr.net",
+        "i.ua",
+        "meta.ua",
+        "bigmir.net",
+    ),
+    "belarus": (
+        "tut.by",
+        "mail.by",
+    ),
+    "china": (
+        "qq.com",
+        "foxmail.com",
+        "163.com",
+        "126.com",
+        "yeah.net",
+        "sina.com",
+        "sina.cn",
+        "sohu.com",
+        "aliyun.com",
+        "139.com",
+        "189.cn",
+        "21cn.com",
+    ),
+    "japan": (
+        "yahoo.co.jp",
+        "docomo.ne.jp",
+        "ezweb.ne.jp",
+        "au.com",
+        "softbank.ne.jp",
+        "i.softbank.jp",
+        "rakuten.jp",
+        "nifty.com",
+        "biglobe.ne.jp",
+        "ocn.ne.jp",
+        "goo.jp",
+        "excite.co.jp",
+    ),
+    "korea": (
+        "naver.com",
+        "daum.net",
+        "hanmail.net",
+        "nate.com",
+        "kakao.com",
+    ),
+    "india": (
+        "rediffmail.com",
+        "indiatimes.com",
+        "sify.com",
+        "yahoo.co.in",
+        "hotmail.co.in",
+        "airtelmail.in",
+    ),
+    "australia": (
+        "bigpond.com",
+        "bigpond.net.au",
+        "optusnet.com.au",
+        "iinet.net.au",
+        "internode.on.net",
+        "tpg.com.au",
+        "westnet.com.au",
+    ),
+    "new_zealand": (
+        "xtra.co.nz",
+        "vodafone.co.nz",
+        "ihug.co.nz",
+        "slingshot.co.nz",
+    ),
+    "brazil": (
+        "uol.com.br",
+        "bol.com.br",
+        "terra.com.br",
+        "ig.com.br",
+        "globo.com",
+        "r7.com",
+    ),
+    "mexico": (
+        "prodigy.net.mx",
+        "hotmail.com.mx",
+        "yahoo.com.mx",
+    ),
+    "argentina": (
+        "arnet.com.ar",
+        "fibertel.com.ar",
+        "speedy.com.ar",
+        "ciudad.com.ar",
+        "yahoo.com.ar",
+    ),
+    "chile": (
+        "vtr.net",
+        "entelchile.net",
+        "terra.cl",
+        "hotmail.cl",
+        "yahoo.cl",
+    ),
+    "colombia": (
+        "une.net.co",
+        "etb.net.co",
+        "hotmail.com.co",
+        "yahoo.com.co",
+    ),
+    "south_africa": (
+        "webmail.co.za",
+        "mweb.co.za",
+        "vodamail.co.za",
+        "telkomsa.net",
+    ),
+    "israel": (
+        "walla.co.il",
+        "bezeqint.net",
+        "netvision.net.il",
+        "012.net.il",
+    ),
 }
 
 CONFIG_PATH = Path(__file__).parent.parent / "config.json"
@@ -80,13 +459,28 @@ def get_global_timeout() -> Optional[float]:
     return _global_timeout
 
 
-def is_valid_email(email: str) -> bool:
-    if not email or len(email) > 254:
-        return False
-    local, _, domain = email.rpartition("@")
-    if len(local) > 64 or len(domain) > 253:
-        return False
-    return bool(EMAIL_RE.fullmatch(email))
+def parse_email_domain_scopes(value: str) -> tuple[str, ...]:
+    requested = tuple(scope.strip().lower() for scope in value.split(",") if scope.strip())
+    unknown = [
+        scope for scope in requested if scope != "all" and scope not in EMAIL_DOMAIN_SCOPES
+    ]
+    if unknown:
+        valid = ", ".join(("all", *sorted(EMAIL_DOMAIN_SCOPES)))
+        raise ValueError(
+            f"Unknown email domain scope '{unknown[0]}'. Valid scopes: {valid}"
+        )
+    seen: set[str] = set()
+    domains = []
+    for scope in requested:
+        scopes = EMAIL_DOMAIN_SCOPES if scope == "all" else (scope,)
+        for scope_name in scopes:
+            for domain in EMAIL_DOMAIN_SCOPES[scope_name]:
+                if domain not in seen:
+                    seen.add(domain)
+                    domains.append(domain)
+    return tuple(domains)
+
+
 def get_site_name(module) -> str:
     name = module.__name__.split(".")[-1].capitalize().replace("_", ".")
     if name == "X":
@@ -171,7 +565,9 @@ def find_category(module: ModuleType) -> str | None:
 async def _validate_proxy_async(proxy: str, timeout: int) -> Optional[str]:
     try:
         async with httpx.AsyncClient(proxy=proxy, timeout=timeout) as client:
-            response = await client.get("http://gstatic.com/generate_204")
+            # HTTPS with certificate verification (httpx default), so the
+            # proxy has to tunnel TLS end to end instead of forging a reply.
+            response = await client.get("https://www.gstatic.com/generate_204")
             if response.status_code in (200, 204):
                 return proxy
     except Exception:
@@ -195,7 +591,11 @@ async def _validate_proxies_batch(proxy_list: List[str], timeout: int, max_worke
     return working_proxies
 
 def validate_proxies(proxy_list: List[str], timeout: int = 5, max_workers: int = 50) -> List[str]:
-    """Validate proxies by testing them against gstatic.com/generate_204. Returns list of working proxies."""
+    """Return the proxies that can reach https://www.gstatic.com/generate_204.
+
+    This only checks that a proxy is reachable and tunnels TLS. It says
+    nothing about whether the proxy is trustworthy.
+    """
     return asyncio.run(_validate_proxies_batch(proxy_list, timeout, max_workers))
 
 
@@ -215,13 +615,11 @@ class ProxyManager:
 
     def _load_proxies_from_list(self, proxy_list: list[str]) -> None:
         """Load proxies from a provided list. Keep explicit schemes, default to http:// when missing."""
-        for line in proxy_list:
-            line = line.strip()
-            if line and not line.startswith("#"):
-                if "://" not in line:
-                    line = "http://" + line
-                self.proxies.append(line)
-
+        if not isinstance(proxy_list, list):
+            raise ValueError(
+                f"Invalid proxies value: expected list of strings, got {type(proxy_list).__name__}"
+            )
+        self.proxies = limits.check_proxies(proxy_list)
         if not self.proxies:
             raise ValueError("No valid proxies found in list")
 
@@ -229,20 +627,24 @@ class ProxyManager:
         """Load proxies from a text file. Keep explicit schemes, default to http:// when missing."""
         try:
             with open(proxy_file, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
+                for raw_line in f:
+                    line = raw_line.rstrip("\r\n").strip()
                     if line and not line.startswith("#"):
+                        if len(self.proxies) >= limits.MAX_PROXIES:
+                            raise ValueError(
+                                f"Proxies list must contain at most {limits.MAX_PROXIES} entries"
+                            )
                         # Keep explicit schemes (http://, socks5://, socks5h://, etc.).
                         # Only prepend http:// when no scheme is provided.
-                        if "://" not in line:
-                            line = "http://" + line
-                        self.proxies.append(line)
+                        self.proxies.append(limits.check_proxy_url(line))
 
             if not self.proxies:
                 raise ValueError("No valid proxies found in file")
 
         except FileNotFoundError:
             raise FileNotFoundError(f"Proxy file not found: {proxy_file}")
+        except ValueError:
+            raise
         except Exception as e:
             raise Exception(f"Error loading proxies: {e}")
 
@@ -356,4 +758,3 @@ def save_config_value(key: str, value: Any, path: str | Path | None = None):
     content[key] = value
     cp.parent.mkdir(parents=True, exist_ok=True)
     cp.write_text(json.dumps(content, indent=2))
-
