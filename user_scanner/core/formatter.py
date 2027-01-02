@@ -15,8 +15,8 @@ def get_json_data(results: List[Result]) -> list:
     return [r.to_dict() for r in results]
 
 
-def into_csv(results: List[Result]) -> str:
-    return CSV_HEADER + "\n" + "\n".join(result.to_csv() for result in results)
+def into_csv(results: List[Result], include_header: bool=True) -> str:
+    return CSV_HEADER + "\n" + "\n".join(result.to_csv() for result in results) if include_header else "\n".join(result.to_csv() for result in results)
 
 
 def into_pdf(
@@ -26,6 +26,7 @@ def into_pdf(
     total_modules: Optional[int] = None,
     include_media: bool = True,
     version: Optional[str] = None,
+    proxy_media: str = "skip",
 ) -> bytes:
     from user_scanner.core.pdf_generator import generate_pdf_report
 
@@ -36,5 +37,6 @@ def into_pdf(
         total_modules=total_modules,
         include_media=include_media,
         version=version,
+        proxy_media=proxy_media,
     )
 

@@ -3,7 +3,7 @@ import json
 import re
 from urllib.parse import quote, urlsplit
 
-from user_scanner.core.orchestrator import generic_validate
+from user_scanner.core.impersonate import impersonate_validate
 from user_scanner.core.result import Result
 
 _LD_JSON = re.compile(
@@ -11,7 +11,7 @@ _LD_JSON = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _ANCHOR = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.IGNORECASE | re.DOTALL)
-_NOT_FOUND = '<meta property="og:url" content="https://direct.me/404">'
+_NOT_FOUND = "<title>Page not found · Direct.me</title>"
 
 
 def validate_directme(user: str) -> Result:
@@ -19,7 +19,9 @@ def validate_directme(user: str) -> Result:
 
     def process(response):
         document = response.text
-        if response.status_code == 404 and _NOT_FOUND in response.text:
+        if response.status_code == 404 and (
+            _NOT_FOUND in document or '<meta property="og:url" content="https://direct.me/404">' in document
+        ):
             return Result.available()
         if response.status_code != 200:
             return Result.error(f"Unexpected response status: {response.status_code}")
@@ -39,7 +41,7 @@ def validate_directme(user: str) -> Result:
         }
         return Result.taken(extra=extra, media={"avatar": _meta(document, "og:image")})
 
-    return generic_validate(url, process, show_url=url, follow_redirects=True)
+    return impersonate_validate(url, process, show_url=url, allow_redirects=True)
 
 
 def _is_profile(document: str, user: str) -> bool:

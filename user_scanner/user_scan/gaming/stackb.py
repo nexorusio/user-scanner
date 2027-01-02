@@ -1,133 +1,103 @@
-import html
-import json
-import re
 from urllib.parse import quote
 
-from user_scanner.core.helpers import get_random_user_agent
-from user_scanner.core.orchestrator import make_request
+from user_scanner.core.orchestrator import generic_validate
 from user_scanner.core.result import Result
 
 
 def validate_stackb(user: str) -> Result:
-    profile_url = f"https://stackb.net/@{user}"
-    url = f"https://stackb.net/@{quote(user, safe='')}"
-    login_url = "https://stackb.net/login"
+    encoded_user = quote(user, safe="")
+    url = f"https://stackb.net/api/v1/profiles/{encoded_user}"
+    show_url = f"https://stackb.net/@{encoded_user}"
 
-    headers = {
-        "User-Agent": get_random_user_agent(),
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "ru,en-US;q=0.9,en;q=0.8",
-    }
+    def process(response) -> Result:
+        if response.status_code == 404:
+            try:
+                data = response.json()
+            except ValueError:
+                return Result.error("Unexpected 404 response body")
+            if isinstance(data, dict) and data.get("code") == "not_found":
+                return Result.available()
+            return Result.error("Unexpected 404 response body")
 
-    try:
-        login_response = make_request(login_url, headers=headers, follow_redirects=True)
-        if login_response.status_code != 200:
-            return Result.error(f"Unexpected login status: {login_response.status_code}", url=url)
-
-        login_text = login_response.text
-        csrf_match = re.search(r'<meta name="csrf-token" content="([^"]+)"', login_text)
-        snapshot_match = re.search(
-            r'<div wire:snapshot="([^"]+)"[^>]*wire:id="([^"]+)"[^>]*x-data="loginFormCaptcha',
-            login_text,
-        )
-        if not csrf_match or not snapshot_match:
-            return Result.error("Could not find login form tokens", url=url)
-
-        csrf_token = html.unescape(csrf_match.group(1))
-        snapshot = html.unescape(snapshot_match.group(1))
-        payload = {
-            "_token": csrf_token,
-            "components": [
-                {
-                    "snapshot": snapshot,
-                    "updates": {
-                        "identifier": user,
-                        "password": "StackB-not-the-password-12345",
-                    },
-                    "calls": [{"path": "", "method": "submitLogin", "params": []}],
-                }
-            ],
-        }
-        login_check = make_request(
-            "https://stackb.net/livewire/update",
-            method="POST",
-            headers={
-                **headers,
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Origin": "https://stackb.net",
-                "Referer": login_url,
-                "X-CSRF-TOKEN": csrf_token,
-                "X-Livewire": "true",
-            },
-            json=payload,
-        )
-
-        if login_check.status_code != 200:
-            return Result.error(f"Unexpected login check status: {login_check.status_code}", url=url)
+        if response.status_code != 200:
+            return Result.error(f"Unexpected profile status: {response.status_code}")
 
         try:
-            login_data = login_check.json()
-            login_messages = " ".join(
-                str(dispatch.get("params", {}).get("message", ""))
-                for component in login_data.get("components", [])
-                for dispatch in component.get("effects", {}).get("dispatches", [])
-            )
-        except (ValueError, AttributeError):
-            return Result.error("Unexpected login check response", url=url)
+            payload = response.json()
+        except ValueError:
+            return Result.error("Failed to parse JSON profile response")
 
-        if "Максимальная длина никнейма" in login_messages:
-            return Result.available(
-                "Username format rejected by StackB",
-                url=url,
-            )
-        if "Таких пользователей не нашлось" in login_messages:
-            return Result.available(url=url)
-        if "Пароль введен неверно" not in login_messages:
-            return Result.error("Unexpected login check response", url=url)
+        profile = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(profile, dict) or not profile.get("username"):
+            return Result.error("Unexpected profile response")
 
-        extra = {}
-        media = {}
+        if str(profile["username"]).casefold() != user.casefold():
+            return Result.error("Profile response did not match the requested username")
 
-        try:
-            profile_response = make_request(
-                url,
-                headers=headers,
-                show_url=url,
-                follow_redirects=True,
-            )
-            response_text = profile_response.text
-            profile = {}
-            for json_match in re.finditer(r'<script type="application/ld\+json">(.*?)</script>', response_text, re.DOTALL):
-                try:
-                    data = json.loads(html.unescape(json_match.group(1)))
-                except json.JSONDecodeError:
+        extra: dict[str, object] = {}
+        media: dict[str, str] = {}
+
+        for src, dst in (
+            ("id", "id"),
+            ("username", "username"),
+            ("display_name", "display_name"),
+            ("name", "name"),
+            ("bio", "bio"),
+            ("sex", "gender"),
+            ("age", "age"),
+            ("region", "region"),
+            ("website", "website"),
+            ("online_at", "last_seen"),
+        ):
+            value = profile.get(src)
+            if value not in (None, ""):
+                extra[dst] = value
+
+        for flag, dst in (
+            ("is_verified", "verified"),
+            ("is_plus", "plus"),
+            ("is_team", "team"),
+            ("is_bot", "bot"),
+            ("is_online", "online"),
+        ):
+            if profile.get(flag):
+                extra[dst] = True
+
+        counts = profile.get("counts")
+        if isinstance(counts, dict):
+            for key in ("followers", "follows", "highlights"):
+                val = counts.get(key)
+                if isinstance(val, int):
+                    extra[key] = val
+
+        game_profiles = profile.get("game_profiles")
+        if isinstance(game_profiles, list):
+            games = []
+            for gp in game_profiles:
+                if not isinstance(gp, dict):
                     continue
+                game_name = (gp.get("game") or {}).get("name")
+                rank = gp.get("rank_label") or gp.get("rank")
+                if game_name and rank:
+                    games.append(f"{game_name} ({rank})")
+                elif game_name:
+                    games.append(str(game_name))
+            if games:
+                extra["games"] = games
 
-                if data.get("@type") == "ProfilePage":
-                    entity = data.get("mainEntity")
-                    if isinstance(entity, dict):
-                        profile = entity
-                    break
+        avatar = profile.get("avatar")
+        if isinstance(avatar, dict) and avatar.get("url"):
+            media["avatar"] = str(avatar["url"])
+        banner = profile.get("banner")
+        if isinstance(banner, dict) and banner.get("url"):
+            media["banner"] = str(banner["url"])
 
-            if profile:
-                description_match = re.search(r'<meta [^>]*property=["\']og:description["\'][^>]*content=["\']([^"\']*)', response_text, re.IGNORECASE)
-                stats_text = html.unescape(description_match.group(1)).strip() if description_match else None
+        return Result.taken(extra=extra, media=media)
 
-                if name := profile.get("name"): extra["display_name"] = name
-                if description := profile.get("description"): extra["bio"] = description
-                if image := profile.get("image"): media["avatar"] = image
-
-                if stats_text:
-                    if rank_match := re.search(r"Ранг:\s*([^\.]+)", stats_text):
-                        extra["rank"] = rank_match.group(1).strip()
-                    if followers_match := re.search(r"Подписчики:\s*(\d+)", stats_text):
-                        extra["followers"] = int(followers_match.group(1))
-
-                extra["profile_url"] = profile_url
-        except Exception:
-            pass
-
-        return Result.taken(extra=extra, media=media, url=url)
-    except Exception as exc:
-        return Result.error(exc, url=url)
+    return generic_validate(
+        url,
+        process,
+        show_url=show_url,
+        headers={"Accept": "application/json"},
+        follow_redirects=True,
+    )
